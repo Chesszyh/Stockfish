@@ -26,8 +26,6 @@
 #include "position.h"
 
 #if defined(USE_AVX512ICL)
-    #include <array>
-    #include <algorithm>
     #include <immintrin.h>
 #endif
 
@@ -123,8 +121,8 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
     const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
     const Bitboard pawnsNotOn7     = pos.pieces(Us, PAWN) & ~TRank7BB;
     const Bitboard pushable        = ~pinned | file_bb(ksq);
-    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_bb(ksq);
-    const Bitboard canCaptureRight = ~pinned | Attacks::diag_bb(ksq);
+    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
+    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
 
     // Single and double pawn pushes, no promotions
     if constexpr (Type != CAPTURES)
@@ -173,9 +171,7 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
 
         const Square epSq = pos.ep_square();
 
-        if (epSq != SQ_NONE
-            // An en passant capture cannot resolve a discovered check
-            && !(Type == EVASIONS && (target & (epSq + Up))))
+        if (epSq != SQ_NONE)
         {
             assert(rank_of(epSq) == relative_rank(Us, RANK_6));
 
@@ -226,12 +222,21 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
     return moveList;
 }
 
+}  // namespace
 
+
+// <CAPTURES>     Generates all legal captures plus queen promotions
+// <QUIETS>       Generates all legal non-captures and underpromotions
+// <EVASIONS>     Generates all legal check evasions
+//
+// Returns a pointer to the end of the move list.
 template<GenType Type>
-Move* generate_all(const Position& pos, Move* moveList, Color us) {
+Move* generate(const Position& pos, Move* moveList) {
 
-    static_assert(Type != ALL, "Unsupported type in generate_all()");
+    static_assert(Type != ALL, "Unsupported type in generate()");
+    assert((Type == EVASIONS) == bool(pos.checkers()));
 
+    const Color  us  = pos.side_to_move();
     const Square ksq = pos.square<KING>(us);
     Bitboard     target;
 
@@ -253,45 +258,27 @@ Move* generate_all(const Position& pos, Move* moveList, Color us) {
     if constexpr (Type == EVASIONS)
         target = ~pos.pieces(us);
 
-    target &= ~pos.threats_by(ALL_PIECES);
-
     Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
-    moveList   = splat_moves(moveList, ksq, b);
+    if (b)
+        moveList = splat_moves(moveList, ksq, b & ~pos.threats_by(ALL_PIECES));
 
     if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
     {
         for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
         {
+            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
+                continue;
+
             Square rookSquare = pos.castling_rook_square(cr);
             Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
 
-            if (!pos.castling_impeded(cr) && pos.can_castle(cr)
-                && !(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
+            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
                 && !(pos.blockers_for_king(us) & rookSquare))
                 *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
         }
     }
 
     return moveList;
-}
-
-}  // namespace
-
-
-// <CAPTURES>     Generates all legal captures plus queen promotions
-// <QUIETS>       Generates all legal non-captures and underpromotions
-// <EVASIONS>     Generates all legal check evasions
-//
-// Returns a pointer to the end of the move list.
-template<GenType Type>
-Move* generate(const Position& pos, Move* moveList) {
-
-    static_assert(Type != ALL, "Unsupported type in generate()");
-    assert((Type == EVASIONS) == bool(pos.checkers()));
-
-    Color us = pos.side_to_move();
-
-    return generate_all<Type>(pos, moveList, us);
 }
 
 // Explicit template instantiations
